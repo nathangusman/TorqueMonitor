@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <title>ODrive Torque Monitor</title>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&family=Outfit:wght@400;700;800&display=swap" rel="stylesheet">
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Socket.IO -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.1/socket.io.min.js"></script>
+
+    <style>
+        :root {
+            --bg-color: #0b0d17;
+            --card-bg: rgba(255, 255, 255, 0.03);
+            --card-border: rgba(255, 255, 255, 0.08);
+            --accent-primary: #00f0ff;
+            --accent-glow: rgba(0, 240, 255, 0.4);
+            --text-main: #ffffff;
+            --text-muted: #8b92a5;
+            --status-ok: #00ff88;
+            --status-wait: #ffb800;
+            --status-err: #ff3366;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            font-family: 'Inter', sans-serif;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 2rem 1rem;
+            background-image: radial-gradient(circle at 50% -20%, #1a2245 0%, #0b0d17 60%);
+        }
+
+        .container {
+            width: 100%;
+            max-width: 600px;
+            display: flex;
+            flex-direction: column;
+            gap: 2rem;
+        }
+
+        header {
+            text-align: center;
+        }
+
+        h1 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 2rem;
+            font-weight: 800;
+            letter-spacing: -0.5px;
+            margin-bottom: 0.5rem;
+            background: linear-gradient(90deg, #ffffff, var(--accent-primary));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .status-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.5rem 1rem;
+            background: rgba(0, 0, 0, 0.3);
+            border: 1px solid var(--card-border);
+            border-radius: 50px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--text-muted);
+            transition: all 0.3s ease;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: var(--status-wait);
+            box-shadow: 0 0 8px var(--status-wait);
+        }
+
+        .glass-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid var(--card-border);
+            border-radius: 24px;
+            padding: 2rem;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+        }
+
+        .torque-display {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            position: relative;
+        }
+
+        .torque-value-wrapper {
+            display: flex;
+            align-items:baseline;
+            gap: 0.5rem;
+        }
+
+        .torque-value {
+            font-family: 'Outfit', sans-serif;
+            font-size: 5.5rem;
+            font-weight: 700;
+            line-height: 1;
+            text-shadow: 0 0 40px var(--accent-glow);
+            transition: color 0.2s ease;
+        }
+
+        .torque-unit {
+            font-size: 1.5rem;
+            font-weight: 400;
+            color: var(--text-muted);
+        }
+
+        .torque-label {
+            margin-top: 0.5rem;
+            font-size: 0.9rem;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            color: var(--accent-primary);
+            font-weight: 600;
+        }
+
+        .chart-container {
+            width: 100%;
+            height: 250px;
+            position: relative;
+            margin-top: 1rem;
+        }
+
+        .peak-container {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            width: 100%;
+            margin-top: 1.5rem;
+            padding-top: 1.5rem;
+            border-top: 1px solid var(--card-border);
+        }
+
+        .peak-info {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .peak-label {
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--text-muted);
+        }
+
+        .peak-value {
+            font-family: 'Outfit', sans-serif;
+            font-size: 1.5rem;
+            font-weight: 700;
+            color: var(--status-wait);
+        }
+
+        .reset-btn {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--card-border);
+            color: var(--text-main);
+            padding: 0.5rem 1rem;
+            border-radius: 8px;
+            font-family: 'Inter', sans-serif;
+            font-weight: 600;
+            font-size: 0.85rem;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+
+        .reset-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+            border-color: rgba(255, 255, 255, 0.2);
+            color: var(--status-err);
+        }
+
+        .reset-btn:active {
+            transform: scale(0.95);
+        }
+
+        /* Micro animations */
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.02); }
+            100% { transform: scale(1); }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <header>
+            <h1>ODrive Monitor</h1>
+            <div class="status-badge" id="status-badge">
+                <div class="status-dot" id="status-dot"></div>
+                <span id="status-text">Conectando ao Servidor...</span>
+            </div>
+        </header>
+
+        <div class="glass-card">
+            <div class="torque-display">
+                <div class="torque-value-wrapper">
+                    <span class="torque-value" id="torque-val">0.00</span>
+                    <span class="torque-unit">Nm</span>
+                </div>
+                <span class="torque-label">Torque Estimado</span>
+            </div>
+
+            <div class="peak-container">
+                <div class="peak-info">
+                    <span class="peak-label">Pico Máximo (Absoluto)</span>
+                    <span class="peak-value" id="peak-val">0.00 Nm</span>
+                </div>
+                <button class="reset-btn" id="reset-btn">Zerar Pico</button>
+            </div>
+
+            <div class="peak-container" style="margin-top: 0; padding-top: 1.5rem;">
+                <div class="peak-info">
+                    <span class="peak-label">Média Absoluta</span>
+                    <span class="peak-value" id="avg-val" style="color: var(--accent-primary);">0.00 Nm</span>
+                </div>
+                <button class="reset-btn" id="reset-avg-btn">Zerar Média</button>
+            </div>
+        </div>
+
+        <div class="glass-card" style="padding: 1.5rem;">
+            <div class="chart-container">
+                <canvas id="torqueChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Configuração do Gráfico (Chart.js)
+        const ctx = document.getElementById('torqueChart').getContext('2d');
+        
+        // Gradiente para o gráfico
+        const gradient = ctx.createLinearGradient(0, 0, 0, 400);
+        gradient.addColorStop(0, 'rgba(0, 240, 255, 0.5)');
+        gradient.addColorStop(1, 'rgba(0, 240, 255, 0.0)');
+
+        const MAX_DATA_POINTS = 50;
+
+        const chart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: Array(MAX_DATA_POINTS).fill(''),
+                datasets: [{
+                    label: 'Torque (Nm)',
+                    data: Array(MAX_DATA_POINTS).fill(0),
+                    borderColor: '#00f0ff',
+                    backgroundColor: gradient,
+                    borderWidth: 2,
+                    pointRadius: 0,
+                    fill: true,
+                    tension: 0.4 // Curva suave
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: false, // Desliga animação nativa para não dar lag na atualização em tempo real
+                plugins: {
+                    legend: { display: false },
+                    tooltip: { enabled: false }
+                },
+                scales: {
+                    x: {
+                        display: false // Esconde eixo X
+                    },
+                    y: {
+                        display: true,
+                        grid: {
+                            color: 'rgba(255, 255, 255, 0.05)',
+                            drawBorder: false
+                        },
+                        ticks: {
+                            color: '#8b92a5',
+                            font: { family: 'Inter' }
+                        },
+                        suggestedMin: -1,
+                        suggestedMax: 1
+                    }
+                }
+            }
+        });
+
+        // Configuração do WebSocket
+        const socket = io();
+        
+        const statusBadge = document.getElementById('status-badge');
+        const statusDot = document.getElementById('status-dot');
+        const statusText = document.getElementById('status-text');
+        const torqueValElement = document.getElementById('torque-val');
+        const peakValElement = document.getElementById('peak-val');
+        const resetBtn = document.getElementById('reset-btn');
+        const avgValElement = document.getElementById('avg-val');
+        const resetAvgBtn = document.getElementById('reset-avg-btn');
+
+        let maxTorque = 0.0;
+        let sumTorque = 0.0;
+        let countTorque = 0;
+        let odriveConnected = false;
+
+        resetBtn.addEventListener('click', () => {
+            maxTorque = 0.0;
+            peakValElement.innerText = '0.00 Nm';
+        });
+
+        resetAvgBtn.addEventListener('click', () => {
+            sumTorque = 0.0;
+            countTorque = 0;
+            avgValElement.innerText = '0.00 Nm';
+        });
+
+        function updateStatus(state, message) {
+            statusText.innerText = message;
+            statusDot.style.boxShadow = 'none';
+            if(state === 'ok') {
+                statusDot.style.backgroundColor = 'var(--status-ok)';
+                statusDot.style.boxShadow = '0 0 8px var(--status-ok)';
+                statusBadge.style.borderColor = 'rgba(0, 255, 136, 0.3)';
+                odriveConnected = true;
+            } else if (state === 'wait') {
+                statusDot.style.backgroundColor = 'var(--status-wait)';
+                statusDot.style.boxShadow = '0 0 8px var(--status-wait)';
+                statusBadge.style.borderColor = 'rgba(255, 184, 0, 0.3)';
+                odriveConnected = false;
+            } else {
+                statusDot.style.backgroundColor = 'var(--status-err)';
+                statusDot.style.boxShadow = '0 0 8px var(--status-err)';
+                statusBadge.style.borderColor = 'rgba(255, 51, 102, 0.3)';
+                odriveConnected = false;
+            }
+        }
+
+        socket.on('connect', () => {
+            updateStatus('wait', 'Servidor Web OK. Aguardando ODrive...');
+        });
+
+        socket.on('disconnect', () => {
+            updateStatus('err', 'Servidor Web Desconectado!');
+        });
+
+        // Recebe status explícito
+        socket.on('status', (data) => {
+            if(data.connected) {
+                updateStatus('ok', data.message);
+            } else {
+                updateStatus('wait', data.message);
+            }
+        });
+
+        // Recebe dados de torque
+        socket.on('torque_data', (data) => {
+            // Se dados estão chegando, o ODrive está garantidamente conectado
+            if (!odriveConnected) {
+                updateStatus('ok', 'ODrive Conectado!');
+            }
+            
+            const torque = parseFloat(data.torque);
+            
+            // Atualiza Pico Absoluto e Média
+            const absTorque = Math.abs(torque);
+            
+            if (absTorque > maxTorque) {
+                maxTorque = absTorque;
+                peakValElement.innerText = maxTorque.toFixed(2) + ' Nm';
+            }
+            
+            sumTorque += absTorque;
+            countTorque += 1;
+            const avgTorque = sumTorque / countTorque;
+            avgValElement.innerText = avgTorque.toFixed(2) + ' Nm';
+            
+            // Atualiza Texto Grande
+            torqueValElement.innerText = torque.toFixed(2);
+            
+            // Muda sutilmente a cor dependendo da intensidade do torque
+            const intensity = Math.min(Math.abs(torque) / 2.0, 1.0); // Normalizado até 2 Nm para efeito
+            // Transição de ciano para rosa avermelhado com a força
+            const r = Math.floor(0 + (255 - 0) * intensity);
+            const g = Math.floor(240 - (240 - 51) * intensity);
+            const b = Math.floor(255 - (255 - 102) * intensity);
+            torqueValElement.style.color = `rgb(${r}, ${g}, ${b})`;
+            torqueValElement.style.textShadow = `0 0 ${20 + (intensity * 20)}px rgba(${r}, ${g}, ${b}, 0.5)`;
+
+            // Atualiza Gráfico
+            const chartData = chart.data.datasets[0].data;
+            chartData.push(torque);
+            chartData.shift(); // Remove o mais antigo
+            chart.update();
+        });
+
+    </script>
+</body>
+</html>
