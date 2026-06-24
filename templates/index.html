@@ -9,8 +9,10 @@
     <title>ODrive Torque Monitor</title>
     <!-- Google Fonts -->
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&family=Outfit:wght@400;700;800&display=swap" rel="stylesheet">
-    <!-- Chart.js -->
+    <!-- Chart.js and Zoom Plugin -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <!-- Socket.IO -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.1/socket.io.min.js"></script>
 
@@ -220,6 +222,9 @@
                 <div class="status-dot" id="status-dot"></div>
                 <span id="status-text">Conectando ao Servidor...</span>
             </div>
+            <div id="clipping-alert" style="display: none; margin-top: 15px; color: var(--status-err); font-weight: 800; font-size: 1.1rem; text-transform: uppercase; letter-spacing: 2px; text-shadow: 0 0 15px var(--status-err); animation: pulse 0.5s infinite;">
+                ⚠️ CLIPPING ACTIVO ⚠️
+            </div>
         </header>
 
         <div class="glass-card">
@@ -246,11 +251,26 @@
                 </div>
                 <button class="reset-btn" id="reset-avg-btn">Zerar Média</button>
             </div>
+
+            <div class="peak-container" style="margin-top: 0; padding-top: 1.5rem;">
+                <div class="peak-info">
+                    <span class="peak-label">Gravação de Dados</span>
+                    <span class="peak-value" id="data-count" style="color: var(--text-main); font-size: 1.2rem;">0 Registros</span>
+                </div>
+                <div style="display: flex; gap: 0.5rem;">
+                    <button class="reset-btn" id="export-csv-btn" style="border-color: var(--accent-primary); color: var(--accent-primary);">Exportar CSV</button>
+                    <button class="reset-btn" id="reset-all-btn">Zerar Tudo</button>
+                </div>
+            </div>
         </div>
 
         <div class="glass-card" style="padding: 1.5rem;">
+            <div style="display: flex; justify-content: space-between; width: 100%; align-items: center; margin-bottom: 1rem;">
+                <h3 style="color: var(--text-muted); font-weight: 600; font-size: 1rem;">Gráfico em Tempo Real</h3>
+                <button class="reset-btn" id="pause-btn" style="border-color: var(--status-wait); color: var(--status-wait);">Pausar & Navegar</button>
+            </div>
             <div class="chart-container">
-                <canvas id="torqueChart"></canvas>
+                <canvas id="torqueChart" style="touch-action: pan-y;"></canvas>
             </div>
         </div>
     </div>
@@ -270,16 +290,29 @@
             type: 'line',
             data: {
                 labels: Array(MAX_DATA_POINTS).fill(''),
-                datasets: [{
-                    label: 'Torque (Nm)',
-                    data: Array(MAX_DATA_POINTS).fill(0),
-                    borderColor: '#00f0ff',
-                    backgroundColor: gradient,
-                    borderWidth: 2,
-                    pointRadius: 0,
-                    fill: true,
-                    tension: 0.4 // Curva suave
-                }]
+                datasets: [
+                    {
+                        label: 'Torque Real (Nm)',
+                        data: Array(MAX_DATA_POINTS).fill(0),
+                        borderColor: '#00f0ff',
+                        backgroundColor: gradient,
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        fill: true,
+                        tension: 0.4 // Curva suave
+                    },
+                    {
+                        label: 'Torque Comandado (Nm)',
+                        data: Array(MAX_DATA_POINTS).fill(0),
+                        borderColor: '#ff3366',
+                        backgroundColor: 'transparent',
+                        borderWidth: 2,
+                        borderDash: [5, 5],
+                        pointRadius: 0,
+                        fill: false,
+                        tension: 0.4
+                    }
+                ]
             },
             options: {
                 responsive: true,
@@ -287,7 +320,24 @@
                 animation: false, // Desliga animação nativa para não dar lag na atualização em tempo real
                 plugins: {
                     legend: { display: false },
-                    tooltip: { enabled: false }
+                    tooltip: { enabled: true, mode: 'index', intersect: false },
+                    zoom: {
+                        pan: {
+                            enabled: true,
+                            mode: 'x',
+                            onPanStart: function() {
+                                if (!isPaused) document.getElementById('pause-btn').click();
+                            }
+                        },
+                        zoom: {
+                            wheel: { enabled: true },
+                            pinch: { enabled: true },
+                            mode: 'x',
+                            onZoomStart: function() {
+                                if (!isPaused) document.getElementById('pause-btn').click();
+                            }
+                        }
+                    }
                 },
                 scales: {
                     x: {
@@ -326,6 +376,57 @@
         let sumTorque = 0.0;
         let countTorque = 0;
         let odriveConnected = false;
+        let loggedData = [];
+        let isPaused = false;
+        
+        const pauseBtn = document.getElementById('pause-btn');
+
+        pauseBtn.addEventListener('click', () => {
+            isPaused = !isPaused;
+            if (isPaused) {
+                pauseBtn.innerText = '▶ Retomar Gráfico';
+                pauseBtn.style.borderColor = 'var(--status-ok)';
+                pauseBtn.style.color = 'var(--status-ok)';
+                
+                // Carrega todo o histórico gravado no gráfico para navegação
+                chart.data.labels = loggedData.map((d, i) => i); // Usa o índice para funcionar o pan perfeitamente
+                chart.data.datasets[0].data = loggedData.map(d => d.torque_actual);
+                chart.data.datasets[1].data = loggedData.map(d => d.torque_setpoint);
+                
+                // Mantém a escala visual fixa em 50 pontos, mostrando apenas os últimos 50 inicialmente
+                const totalPoints = loggedData.length;
+                if (totalPoints > MAX_DATA_POINTS) {
+                    chart.options.scales.x.min = totalPoints - MAX_DATA_POINTS;
+                    chart.options.scales.x.max = totalPoints - 1;
+                }
+                
+                chart.update();
+            } else {
+                pauseBtn.innerText = 'Pausar & Navegar';
+                pauseBtn.style.borderColor = 'var(--status-wait)';
+                pauseBtn.style.color = 'var(--status-wait)';
+                
+                chart.resetZoom();
+                delete chart.options.scales.x.min;
+                delete chart.options.scales.x.max;
+                
+                // Restaura apenas a janela rolável (últimos MAX_DATA_POINTS)
+                let recent = loggedData.slice(-MAX_DATA_POINTS);
+                let labels = Array(MAX_DATA_POINTS).fill('');
+                let dataReal = Array(MAX_DATA_POINTS).fill(0);
+                let dataCmd = Array(MAX_DATA_POINTS).fill(0);
+                
+                for(let i=0; i<recent.length; i++) {
+                    dataReal[MAX_DATA_POINTS - recent.length + i] = recent[i].torque_actual;
+                    dataCmd[MAX_DATA_POINTS - recent.length + i] = recent[i].torque_setpoint;
+                }
+                
+                chart.data.labels = labels;
+                chart.data.datasets[0].data = dataReal;
+                chart.data.datasets[1].data = dataCmd;
+                chart.update();
+            }
+        });
 
         resetBtn.addEventListener('click', () => {
             maxTorque = 0.0;
@@ -378,12 +479,39 @@
 
         // Recebe dados de torque
         socket.on('torque_data', (data) => {
-            // Se dados estão chegando, o ODrive está garantidamente conectado
             if (!odriveConnected) {
                 updateStatus('ok', 'ODrive Conectado!');
             }
             
             const torque = parseFloat(data.torque);
+            const torqueSetpoint = parseFloat(data.torque_setpoint || 0);
+            
+            // Grava os dados
+            const timestampIso = new Date().toISOString();
+            loggedData.push({
+                time: timestampIso,
+                timestamp: data.timestamp,
+                torque_actual: torque,
+                torque_setpoint: torqueSetpoint,
+                iq_measured: data.iq_measured,
+                iq_setpoint: data.iq_setpoint,
+                current_limit: data.current_limit,
+                vbus_voltage: data.vbus_voltage,
+                vel_estimate: data.vel_estimate
+            });
+            document.getElementById('data-count').innerText = loggedData.length + ' Registros';
+
+            // Deteção de Clipping
+            const limit = Math.abs(parseFloat(data.current_limit || 0));
+            const iqMeas = Math.abs(parseFloat(data.iq_measured || 0));
+            const iqSet = Math.abs(parseFloat(data.iq_setpoint || 0));
+            
+            const clippingAlert = document.getElementById('clipping-alert');
+            if (limit > 0 && (iqMeas >= limit * 0.98 || iqSet > limit)) {
+                clippingAlert.style.display = 'block';
+            } else {
+                clippingAlert.style.display = 'none';
+            }
             
             // Atualiza Pico Absoluto e Média
             const absTorque = Math.abs(torque);
@@ -402,18 +530,77 @@
             torqueValElement.innerText = torque.toFixed(2);
             
             // Muda sutilmente a cor dependendo da intensidade do torque
-            const intensity = Math.min(Math.abs(torque) / 2.0, 1.0); // Normalizado até 2 Nm para efeito
-            // Transição de ciano para rosa avermelhado com a força
+            const intensity = Math.min(Math.abs(torque) / 2.0, 1.0); 
             const r = Math.floor(0 + (255 - 0) * intensity);
             const g = Math.floor(240 - (240 - 51) * intensity);
             const b = Math.floor(255 - (255 - 102) * intensity);
             torqueValElement.style.color = `rgb(${r}, ${g}, ${b})`;
             torqueValElement.style.textShadow = `0 0 ${20 + (intensity * 20)}px rgba(${r}, ${g}, ${b}, 0.5)`;
 
-            // Atualiza Gráfico
-            const chartData = chart.data.datasets[0].data;
-            chartData.push(torque);
-            chartData.shift(); // Remove o mais antigo
+            // Atualiza Gráfico apenas se não estiver pausado
+            if (!isPaused) {
+                const chartDataReal = chart.data.datasets[0].data;
+                const chartDataCmd = chart.data.datasets[1].data;
+                
+                chartDataReal.push(torque);
+                chartDataReal.shift(); // Remove o mais antigo
+                
+                chartDataCmd.push(torqueSetpoint);
+                chartDataCmd.shift();
+                
+                chart.update();
+            }
+        });
+
+        // Funcionalidade de Exportação de CSV
+        document.getElementById('export-csv-btn').addEventListener('click', () => {
+            if (loggedData.length === 0) {
+                alert("Nenhum dado para exportar!");
+                return;
+            }
+            
+            const headers = ["TimestampISO", "Timestamp_Unix", "Torque_Actual(Nm)", "Torque_Setpoint(Nm)", "Iq_Measured(A)", "Iq_Setpoint(A)", "Current_Limit(A)", "Vbus(V)", "Velocity(rps)"];
+            const csvRows = [];
+            csvRows.push(headers.join(","));
+            
+            for (const row of loggedData) {
+                csvRows.push([
+                    row.time,
+                    row.timestamp,
+                    row.torque_actual,
+                    row.torque_setpoint,
+                    row.iq_measured,
+                    row.iq_setpoint,
+                    row.current_limit,
+                    row.vbus_voltage,
+                    row.vel_estimate
+                ].join(","));
+            }
+            
+            const csvString = csvRows.join("\n");
+            const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;" });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.setAttribute("hidden", "");
+            a.setAttribute("href", url);
+            a.setAttribute("download", "odrive_clipping_log_" + Date.now() + ".csv");
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        });
+
+        // Funcionalidade de Zerar Tudo
+        document.getElementById('reset-all-btn').addEventListener('click', () => {
+            loggedData = [];
+            maxTorque = 0.0;
+            sumTorque = 0.0;
+            countTorque = 0;
+            peakValElement.innerText = '0.00 Nm';
+            avgValElement.innerText = '0.00 Nm';
+            document.getElementById('data-count').innerText = '0 Registros';
+            
+            chart.data.datasets[0].data = Array(MAX_DATA_POINTS).fill(0);
+            chart.data.datasets[1].data = Array(MAX_DATA_POINTS).fill(0);
             chart.update();
         });
 

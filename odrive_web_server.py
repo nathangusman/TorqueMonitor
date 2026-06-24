@@ -42,24 +42,51 @@ def odrive_monitor_thread():
                     print("ODrive conectado com sucesso!")
                     socketio.emit('status', {'connected': True, 'message': 'ODrive Conectado!'})
             else:
-                # Tenta ler o torque da axis0 (primeiro motor)
                 try:
-                    # Em firmware >= 0.5.x, torque_estimate geralmente está disponível
-                    torque_estimate = my_drive.axis0.motor.torque_estimate
-                except AttributeError:
-                    # Alternativa se a propriedade não existir (Iq_measured * Kt)
-                    iq = my_drive.axis0.motor.current_control.Iq_measured
+                    # Extrai dados avançados para a V2 (análise de clipping)
                     kt = my_drive.axis0.motor.config.torque_constant
-                    torque_estimate = iq * kt
-                
-                # Para evitar enviar 'None' que quebra o JS
-                if torque_estimate is None:
-                    torque_estimate = 0.0
-                
-                socketio.emit('torque_data', {
-                    'torque': round(torque_estimate, 4),
-                    'timestamp': time.time()
-                })
+                    
+                    try:
+                        torque_estimate = my_drive.axis0.motor.torque_estimate
+                    except AttributeError:
+                        iq_meas = my_drive.axis0.motor.current_control.Iq_measured
+                        torque_estimate = (iq_meas * kt) if iq_meas is not None else 0.0
+                    
+                    if torque_estimate is None:
+                        torque_estimate = 0.0
+
+                    # Correntes e Limites
+                    iq_setpoint = my_drive.axis0.motor.current_control.Iq_setpoint
+                    if iq_setpoint is None: iq_setpoint = 0.0
+                    
+                    iq_measured = my_drive.axis0.motor.current_control.Iq_measured
+                    if iq_measured is None: iq_measured = 0.0
+                    
+                    current_limit = my_drive.axis0.motor.config.current_lim
+                    if current_limit is None: current_limit = 0.0
+                    
+                    torque_setpoint = iq_setpoint * kt
+                    
+                    # Tensão e Velocidade
+                    vbus_voltage = my_drive.vbus_voltage
+                    if vbus_voltage is None: vbus_voltage = 0.0
+                    
+                    vel_estimate = my_drive.axis0.encoder.vel_estimate
+                    if vel_estimate is None: vel_estimate = 0.0
+                    
+                    socketio.emit('torque_data', {
+                        'torque': round(torque_estimate, 4),
+                        'torque_setpoint': round(torque_setpoint, 4),
+                        'iq_setpoint': round(iq_setpoint, 4),
+                        'iq_measured': round(iq_measured, 4),
+                        'current_limit': round(current_limit, 4),
+                        'vbus_voltage': round(vbus_voltage, 2),
+                        'vel_estimate': round(vel_estimate, 2),
+                        'timestamp': time.time()
+                    })
+                except Exception as inner_e:
+                    print(f"Erro ao ler dados do ODrive: {inner_e}")
+                    pass
                 
                 # Atualiza a 20 vezes por segundo (20Hz)
                 time.sleep(0.05)
@@ -109,7 +136,7 @@ if __name__ == '__main__':
     print("Para acessar pelo CELULAR:")
     print("1. Certifique-se de que o celular está no mesmo Wi-Fi deste computador")
     print("2. Abra o navegador no celular e acesse o link abaixo:")
-    print(f"   👉  http://{local_ip}:5000")
+    print(f"   ->  http://{local_ip}:5000")
     print("=====================================================")
     
     # Roda em 0.0.0.0 para liberar o acesso pela rede local
